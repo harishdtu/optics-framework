@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import subprocess  # nosec B404
 import sys
 from unittest.mock import patch
@@ -50,3 +51,25 @@ assert "pytest" not in sys.modules
     )
     assert ran.returncode == 0, ran.stderr
     assert "usage: optics" in ran.stdout
+
+
+@pytest.mark.parametrize(("command", "success"), [("list", True), ("serve", False)])
+def test_server_token_validation_does_not_break_other_commands(command, success):
+    script = f'''
+import sys
+from optics_framework.helper.cli import main
+sys.argv = ["optics", {command!r}]
+main()
+'''
+    env = dict(os.environ, OPTICS_API_TOKENS="alice")
+    ran = subprocess.run(  # nosec B603
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=30, check=False, env=env,
+    )
+
+    if success:
+        assert ran.returncode == 0, ran.stderr
+        assert "Press Element" in ran.stdout
+    else:
+        assert ran.returncode != 0
+        assert "E0501" in ran.stderr
+        assert "Traceback" not in ran.stderr

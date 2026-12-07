@@ -39,10 +39,14 @@ def is_loopback(host: str) -> bool:
 
 def cors_origins() -> list[str]:
     """Browser origins allowed to call the server, from ``OPTICS_CORS_ORIGINS``; none by default."""
-    origins = [origin.strip() for origin in os.environ.get(ENV_CORS_ORIGINS, "").split(",") if origin.strip()]
+    origins = _configured_cors_origins()
     if "*" in origins:
         raise OpticsError(Code.E0501, f"{ENV_CORS_ORIGINS} must list origins, not '*': any web page could drive the server")
     return origins
+
+
+def _configured_cors_origins() -> list[str]:
+    return [origin.strip() for origin in os.environ.get(ENV_CORS_ORIGINS, "").split(",") if origin.strip()]
 
 
 def allowed_hosts() -> list[str]:
@@ -186,12 +190,14 @@ class TokenGuard:
         return found
 
 
-def http_guards(open_paths: frozenset[str] = OPEN_PATHS, expose_headers: tuple[str, ...] = ()) -> list[Middleware]:
+def http_guards(
+    open_paths: frozenset[str] = OPEN_PATHS,
+    expose_headers: tuple[str, ...] = (),
+    *,
+    validate: bool = True,
+) -> list[Middleware]:
     """The Host check, the CORS allowlist and the bearer token, outermost first, for any Starlette app."""
-    # A bad value stops the server at startup, not at its first request.
-    allowed_hosts()
-    api_callers()
-    origins = cors_origins()
+    origins = validate_http_guards() if validate else _configured_cors_origins()
     cors = [Middleware(
         CORSMiddleware, allow_origins=origins, allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
         expose_headers=expose_headers,
@@ -200,9 +206,16 @@ def http_guards(open_paths: frozenset[str] = OPEN_PATHS, expose_headers: tuple[s
     return [Middleware(HostGuard), *cors, Middleware(TokenGuard, open_paths=open_paths)]
 
 
-def add_http_guards(app: Any) -> None:
+def validate_http_guards() -> list[str]:
+    """Reject invalid server-only guard settings before a server starts."""
+    allowed_hosts()
+    api_callers()
+    return cors_origins()
+
+
+def add_http_guards(app: Any, *, validate: bool = True) -> None:
     """Add ``http_guards`` to an app built before them, such as the FastAPI app of ``optics serve``."""
-    for guard in reversed(http_guards()):  # the last one added runs outermost
+    for guard in reversed(http_guards(validate=validate)):  # the last one added runs outermost
         app.add_middleware(guard.cls, *guard.args, **guard.kwargs)
 
 
