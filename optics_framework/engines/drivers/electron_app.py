@@ -120,6 +120,7 @@ class ElectronApp:
 
     async def evaluate(self, script: str) -> Any:
         """Run JavaScript in the main process: an expression, or a function body that uses return."""
+        self._raise_if_exited()
         url = await asyncio.to_thread(self._find_inspector)
         if url is None:
             raise OpticsError(
@@ -130,20 +131,33 @@ class ElectronApp:
             from websockets.asyncio.client import connect
         except ImportError as e:
             raise OpticsError(Code.E0501, "Execute Main Script needs websockets", hint="Install optics-framework[playwright] again.") from e
-        async with connect(url, max_size=None, ping_interval=None) as inspector:
-            await _call(inspector, "Runtime.enable", {})
-            expression = _EXPRESSION_JS.format(script)
-            compiled = await _call(inspector, "Runtime.compileScript", {"expression": expression, "sourceURL": "", "persistScript": False})
-            if "exceptionDetails" in compiled:
-                expression = _BODY_JS.format(script)
-            result = await _call(inspector, "Runtime.evaluate", {
-                "expression": expression, "includeCommandLineAPI": True, "awaitPromise": True, "returnByValue": True,
-            })
+        try:
+            async with connect(url, max_size=None, ping_interval=None) as inspector:
+                await _call(inspector, "Runtime.enable", {})
+                expression = _EXPRESSION_JS.format(script)
+                compiled = await _call(inspector, "Runtime.compileScript", {"expression": expression, "sourceURL": "", "persistScript": False})
+                if "exceptionDetails" in compiled:
+                    expression = _BODY_JS.format(script)
+                result = await _call(inspector, "Runtime.evaluate", {
+                    "expression": expression, "includeCommandLineAPI": True, "awaitPromise": True, "returnByValue": True,
+                })
+        except OSError as exc:
+            self._raise_if_exited(exc)
+            raise
         details = result.get("exceptionDetails")
         if details:
             thrown = details.get("exception", {})
             raise OpticsError(Code.E0401, message=f"The main-process script threw: {thrown.get('description') or details.get('text')}")
         return result["result"].get("value")
+
+    def _raise_if_exited(self, cause: OSError | None = None) -> None:
+        """Report a dead app as a session error, including when its inspector socket refuses a connection."""
+        if self._process is None or (code := self._process.poll()) is None:
+            return
+        error = OpticsError(Code.E0106, f"The Electron app has exited with code {code}: {self._log_tail()}")
+        if cause is not None:
+            raise error from cause
+        raise error
 
     def stop(self) -> None:
         try:
